@@ -1,0 +1,82 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+---
+# Fork-only validation of the v2.5 build-env image fix: rebuild the env image
+# from the PR Dockerfile (not pushed) and prove that the CMake 4 regression
+# (googletest 1.8 configure) is gone, then build the v2.5 thirdparty tree in
+# the rebuilt image.
+name: Validate v2.5 build-env image (fork dry-run)
+
+on:
+  push:
+    branches:
+      - 'ci/validate-env-image*'
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+
+      - name: Free disk space
+        run: sudo bash .github/workflows/free_disk_space.sh
+
+      - name: Build ubuntu2204 build-env image from the PR Dockerfile
+        run: |
+          set -euo pipefail
+          docker build -t apache/pegasus:build-env-ubuntu2204-v2.5 \
+            -f docker/pegasus-build-env/ubuntu2204/Dockerfile .
+
+      - name: Smoke test CMake 3.31.6 and old CMake projects
+        run: |
+          set -euo pipefail
+          docker run --rm apache/pegasus:build-env-ubuntu2204-v2.5 bash -lc '
+            set -e
+            cmake --version | head -1
+            cmake --version | head -1 | grep -q "3.31.6"
+            mkdir -p /tmp/old && cd /tmp/old
+            printf "cmake_minimum_required(VERSION 2.6)\nproject(old CXX)\nadd_library(x x.cpp)\n" > CMakeLists.txt
+            echo "int f() { return 1; }" > x.cpp
+            cmake -S . -B b >/dev/null
+            echo OLD_PROJECT_CONFIGURE_OK
+          '
+
+      - name: Build v2.5 thirdparty in the rebuilt env image
+        run: |
+          set -euo pipefail
+          docker run --rm apache/pegasus:build-env-ubuntu2204-v2.5 bash -lc '
+            set -e
+            git clone --depth=1 --branch v2.5 https://github.com/apache/incubator-pegasus.git /src
+            cd /src/thirdparty
+            cmake -DCMAKE_BUILD_TYPE=Release -DROCKSDB_PORTABLE=OFF -DUSE_JEMALLOC=OFF -B build .
+            cmake --build build -j"$(nproc)"
+            echo THIRDPARTY_V25_BUILD_OK
+          '
+
+      - name: Build ubuntu2004 build-env image and smoke test CMake
+        if: success()
+        run: |
+          set -euo pipefail
+          docker build -t pegasus-build-env-ubuntu2004-check \
+            -f docker/pegasus-build-env/ubuntu2004/Dockerfile .
+          docker run --rm pegasus-build-env-ubuntu2004-check bash -lc '
+            set -e
+            cmake --version | head -1 | grep -q "3.31.6"
+            echo UBUNTU2004_ENV_CMake_OK
+          '
