@@ -122,5 +122,5 @@ jobs:
               unzip -q /root/thirdparties-bin.zip -d ./thirdparty
               find ./thirdparty -name "*CMakeFiles*" -type d -exec rm -rf {} +
               rm -rf ./thirdparty/hadoop-bin/share/doc ./thirdparty/zookeeper-bin/docs
-              ./run.sh build --test --skip_thirdparty -j$(nproc) -t release
+              ./run.sh build --test --skip_thirdparty -j $(nproc) -t release
             '
