@@ -115,8 +115,8 @@ jobs:
         if: matrix.compile == true
         run: |
           set -euo pipefail
-          git clone --depth=1 --branch cherry-pick/v2.5-2380 https://github.com/ruojieranyishen/incubator-pegasus.git /work/pr2440
-          docker run --rm -v /work/pr2440:/work -w /work --entrypoint bash \
+          git clone --depth=1 --branch cherry-pick/v2.5-2380 https://github.com/ruojieranyishen/incubator-pegasus.git "$RUNNER_TEMP/pr2440"
+          docker run --rm -v "$RUNNER_TEMP/pr2440:/work" -w /work --entrypoint bash \
             apache/pegasus:thirdparties-bin-test-ubuntu2204-v2.5 -lc '
               set -eu
               unzip -q /root/thirdparties-bin.zip -d ./thirdparty
