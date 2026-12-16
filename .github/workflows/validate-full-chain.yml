@@ -1,0 +1,126 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+---
+# Fork-only full replication of the v2.5 thirdparty image chain for the images
+# affected by the cmake pin: every step below uses the upstream Dockerfile and
+# the upstream build-args, with push disabled (no Docker Hub credentials on a
+# fork). Covered:
+#   build-env-ubuntu2004-v2.5 / build-env-ubuntu2204-v2.5 (multi-arch)
+#   thirdparties-bin-ubuntu2004-v2.5
+#   thirdparties-bin-jemallc-ubuntu2004-v2.5
+#   thirdparties-bin-ubuntu2204-v2.5
+#   thirdparties-bin-jemallc-ubuntu2204-v2.5
+#   thirdparties-bin-test-ubuntu2204-v2.5
+#   thirdparties-bin-test-jemallc-ubuntu2204-v2.5
+# plus the Build Release compilation step of #2440 inside the rebuilt
+# thirdparties-bin-test-ubuntu2204-v2.5 image.
+# ubuntu1804/centos7 are not built here because the cmake pin does not touch
+# them.
+name: Full v2.5 thirdparty image chain (fork, no push)
+
+on:
+  push:
+    branches:
+      - 'ci/validate-full-chain*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  env_multiarch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu2004, ubuntu2204]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Build build-env image (upstream Dockerfile, multi-arch, no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: ./docker/pegasus-build-env/${{ matrix.os }}/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+          tags: |
+            apache/pegasus:build-env-${{ matrix.os }}-v2.5
+
+  bin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu2004
+            tag: thirdparties-bin-ubuntu2004-v2.5
+            args: ""
+          - os: ubuntu2004
+            tag: thirdparties-bin-jemallc-ubuntu2004-v2.5
+            args: "--build-arg USE_JEMALLOC=ON"
+          - os: ubuntu2204
+            tag: thirdparties-bin-ubuntu2204-v2.5
+            args: ""
+          - os: ubuntu2204
+            tag: thirdparties-bin-jemallc-ubuntu2204-v2.5
+            args: "--build-arg USE_JEMALLOC=ON"
+          - os: ubuntu2204
+            tag: thirdparties-bin-test-ubuntu2204-v2.5
+            args: "--build-arg ROCKSDB_PORTABLE=ON --build-arg HADOOP_BIN_PATH=hadoop-bin --build-arg ZOOKEEPER_BIN_PATH=zookeeper-bin"
+            compile: true
+          - os: ubuntu2204
+            tag: thirdparties-bin-test-jemallc-ubuntu2204-v2.5
+            args: "--build-arg ROCKSDB_PORTABLE=ON --build-arg USE_JEMALLOC=ON --build-arg HADOOP_BIN_PATH=hadoop-bin --build-arg ZOOKEEPER_BIN_PATH=zookeeper-bin"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Free disk space
+        run: sudo bash .github/workflows/free_disk_space.sh
+      - name: Build the build-env image from the PR Dockerfile (amd64, local tag)
+        run: |
+          set -euo pipefail
+          docker build -t apache/pegasus:build-env-${{ matrix.os }}-v2.5 \
+            -f docker/pegasus-build-env/${{ matrix.os }}/Dockerfile .
+      - name: Pull the published thirdparties-src-v2.5 image
+        run: docker pull apache/pegasus:thirdparties-src-v2.5
+      - name: Build the thirdparty bin image (upstream Dockerfile and build-args, no push)
+        run: |
+          set -euo pipefail
+          docker build \
+            --build-arg GITHUB_BRANCH=v2.5 \
+            --build-arg OS_VERSION=${{ matrix.os }} \
+            ${{ matrix.args }} \
+            -f docker/thirdparties-bin/Dockerfile \
+            -t apache/pegasus:${{ matrix.tag }} .
+      - name: Compile #2440 in the rebuilt test image (same steps as Build Release)
+        if: matrix.compile == true
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --branch cherry-pick/v2.5-2380 https://github.com/ruojieranyishen/incubator-pegasus.git /work/pr2440
+          docker run --rm -v /work/pr2440:/work -w /work --entrypoint bash \
+            apache/pegasus:thirdparties-bin-test-ubuntu2204-v2.5 -lc '
+              set -eu
+              unzip -q /root/thirdparties-bin.zip -d ./thirdparty
+              find ./thirdparty -name "*CMakeFiles*" -type d -exec rm -rf {} +
+              rm -rf ./thirdparty/hadoop-bin/share/doc ./thirdparty/zookeeper-bin/docs
+              ./run.sh build --test --skip_thirdparty -j$(nproc) -t release
+            '
